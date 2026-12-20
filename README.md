@@ -10,10 +10,7 @@ See whether the price reached its target before the deadline, with a chart and a
 
 [How it works](#how-it-works) · [Run locally](#run-locally) · [Project status](#project-status) · [Repositories](#repositories)
 
-![Next.js 16](https://img.shields.io/badge/Next.js-16-111111?logo=nextdotjs&logoColor=white)
-![React 19](https://img.shields.io/badge/React-19-149ECA?logo=react&logoColor=white)
-![Tailwind CSS 4](https://img.shields.io/badge/Tailwind_CSS-4-067A96?logo=tailwindcss&logoColor=white)
-![Zcash testnet](https://img.shields.io/badge/Zcash-testnet-F4B728?logo=zcash&logoColor=161616)
+<img width="3456" height="2234" alt="mockmee-frontend vercel app_(mac)" src="https://github.com/user-attachments/assets/b1ec11ec-2b48-4529-9bf3-ce486afc5288" />
 
 </div>
 
