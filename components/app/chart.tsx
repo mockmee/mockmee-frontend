@@ -1,12 +1,14 @@
 "use client";
 
 import { useId, useMemo, useRef, useState } from "react";
-import { buildSeries, rng, type Series } from "@/lib/app/prices";
-import { dayShort, dayTime, pct, usd, zecPrice } from "@/lib/app/format";
+import { api } from "@/lib/app/api";
+import { indexSeries, type Series } from "@/lib/app/series";
+import { useApi } from "@/lib/app/use-api";
+import { dayShort, dayTime, pct } from "@/lib/app/format";
+import { price } from "@/lib/app/price-label";
 import type { Receipt } from "@/lib/app/types";
 import { cn } from "@/lib/utils";
 
-export const price = (r: Receipt, n: number) => (r.coin.unit === "usd" ? usd(n) : zecPrice(n));
 
 function path(pts: { x: number; y: number }[]) {
   return pts.map((p, i) => `${i ? "L" : "M"}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
@@ -14,9 +16,29 @@ function path(pts: { x: number; y: number }[]) {
 
 /* ---------- compact chart used on receipt cards ---------- */
 
+/** Real price points for one receipt, from the backend. */
+export function useSeries(receipt: Receipt) {
+  const q = useApi(`series:${receipt.id}:${receipt.accessKey ?? ""}`, () => api.series(receipt.id, receipt.accessKey));
+  const series = useMemo(() => (q.data ? indexSeries(q.data, receipt) : null), [q.data, receipt]);
+  return { series, loading: q.loading, error: q.error };
+}
+
+function NoChart({ loading, className }: { loading: boolean; className?: string }) {
+  return (
+    <div className={cn("grid h-[130px] w-full place-items-center rounded-xl bg-white/[0.03] text-[12px] text-dim", loading && "animate-pulse", className)}>
+      {loading ? null : "Price chart not available yet"}
+    </div>
+  );
+}
+
 export function MiniChart({ receipt, className }: { receipt: Receipt; className?: string }) {
+  const { series, loading } = useSeries(receipt);
+  if (!series) return <NoChart loading={loading} className={className} />;
+  return <MiniChartView receipt={receipt} s={series} className={className} />;
+}
+
+function MiniChartView({ receipt, s, className }: { receipt: Receipt; s: Series; className?: string }) {
   const uid = useId().replace(/:/g, "");
-  const s = useMemo(() => buildSeries(receipt, 120), [receipt]);
   const W = 400;
   const H = 130;
   const padY = 14;
@@ -84,15 +106,19 @@ export const RANGES: { value: Range; label: string }[] = [
 ];
 
 export function PriceChart({ receipt, range }: { receipt: Receipt; range: Range }) {
+  const { series, loading } = useSeries(receipt);
+  if (!series) return <NoChart loading={loading} className="h-[360px]" />;
+  return <PriceChartView receipt={receipt} range={range} series={series} />;
+}
+
+function PriceChartView({ receipt, range, series }: { receipt: Receipt; range: Range; series: Series }) {
   const uid = useId().replace(/:/g, "");
-  const series = useMemo<Series>(() => buildSeries(receipt, 260), [receipt]);
   const wrap = useRef<SVGSVGElement>(null);
   const [hover, setHover] = useState<number | null>(null);
 
   const W = 1000;
   const H = 360;
-  const VOL = 46;
-  const plotH = H - VOL - 22;
+  const plotH = H - 22;
   const padL = 16;
   const padR = 64;
 
@@ -132,15 +158,6 @@ export function PriceChart({ receipt, range }: { receipt: Receipt; range: Range 
   const lowIn = series.lowIndex >= first;
   const deadlineT = new Date(receipt.deadline).getTime();
   const deadlineIn = deadlineT >= tMin && deadlineT <= tMax + 1;
-
-  const vol = useMemo(() => {
-    const r = rng(receipt.seed * 3 + 1);
-    return pts.map((_, i) => {
-      const bump = Math.abs(i - ci) < 8 ? 2.2 : 1;
-      return (0.25 + r() * 0.55) * bump;
-    });
-  }, [pts, receipt.seed, ci]);
-  const vmax = Math.max(...vol);
 
   const grid = [0, 1, 2, 3, 4, 5].map((i) => lo + ((hi - lo) * i) / 5);
   const xTicks = [0, 1, 2, 3, 4].map((i) => tMin + ((tMax - tMin) * i) / 4);
@@ -196,7 +213,7 @@ export function PriceChart({ receipt, range }: { receipt: Receipt; range: Range 
         {callIn && (
           <g>
             <line x1={padL} x2={W - padR} y1={Y(receipt.callPrice)} y2={Y(receipt.callPrice)} stroke="#fff" strokeOpacity="0.28" strokeDasharray="4 5" />
-            <text x={padL + 4} y={Y(receipt.callPrice) - 8} fill="#a6a6a6" fontSize="11">
+            <text x={Math.min(callX + 10, W - padR - 140)} y={Y(receipt.callPrice) - 8} fill="#a6a6a6" fontSize="11">
               Call price {price(receipt, receipt.callPrice)}
             </text>
             <line x1={callX} x2={callX} y1="22" y2={plotH} stroke="#fff" strokeOpacity="0.22" strokeDasharray="3 4" />
@@ -206,10 +223,6 @@ export function PriceChart({ receipt, range }: { receipt: Receipt; range: Range 
           <line x1={X(deadlineT)} x2={X(deadlineT)} y1="22" y2={plotH} stroke="#f5b942" strokeOpacity="0.8" strokeDasharray="3 4" />
         )}
 
-        {/* volume */}
-        {vol.map((v, i) => (
-          <rect key={i} x={xy[i].x - 1.4} width="2.8" y={H - 22 - (v / vmax) * VOL} height={(v / vmax) * VOL} rx="1" fill="#fff" fillOpacity={i >= ci ? 0.16 : 0.09} />
-        ))}
         {xTicks.map((t) => (
           <text key={t} x={X(t)} y={H - 2} fill="#6e6e6e" fontSize="11" textAnchor="middle">
             {dayShort(new Date(t).toISOString())}
@@ -239,12 +252,12 @@ export function PriceChart({ receipt, range }: { receipt: Receipt; range: Range 
         </span>
       )}
       {deadlineIn && (
-        <span className="pointer-events-none absolute top-0 -translate-x-1/2 rounded-md bg-[#2d2410] px-2.5 py-1 text-[11px] text-warn" style={{ left: `${(X(deadlineT) / W) * 100}%` }}>
+        <span className="pointer-events-none absolute top-0 -translate-x-1/2 rounded-md bg-[#2d2410] px-2.5 py-1 text-[11px] text-warn" style={{ left: `${Math.min(92, (X(deadlineT) / W) * 100)}%` }}>
           Deadline · {dayShort(receipt.deadline)}
         </span>
       )}
       {hp && hxy && (
-        <div className="pointer-events-none absolute z-10 min-w-[170px] rounded-xl bg-surface-2/95 px-3.5 py-2.5 shadow-[0_12px_30px_-10px_rgba(0,0,0,0.9)] ring-1 ring-inset ring-white/10 backdrop-blur" style={{ left: `${Math.min(78, (hxy.x / W) * 100 + 2)}%`, top: `${Math.max(6, (hxy.y / H) * 100 - 22)}%` }}>
+        <div className="pointer-events-none absolute z-10 min-w-[170px] rounded-xl bg-surface-2/95 px-3.5 py-2.5 shadow-[0_12px_30px_-10px_rgba(0,0,0,0.9)] backdrop-blur" style={{ left: `${Math.min(78, (hxy.x / W) * 100 + 2)}%`, top: `${Math.max(6, (hxy.y / H) * 100 - 22)}%` }}>
           <p className="text-[11px] text-mute">{dayTime(new Date(hp.t).toISOString())} UTC</p>
           <p className="mt-0.5 text-[15px] font-semibold text-white">{price(receipt, hp.p)}</p>
           <p className={cn("mt-0.5 text-[11px]", fromCall >= 0 ? "text-up" : "text-down")}>
@@ -305,7 +318,7 @@ export function BarsChart({ values, labels, highlight }: { values: number[]; lab
           </text>
         ))}
       </svg>
-      <div className="pointer-events-none absolute top-0 rounded-lg bg-surface-2 px-3 py-1.5 text-[12px] text-ink-2 ring-1 ring-inset ring-white/10" style={{ left: `${Math.min(80, ((50 + active * bw) / W) * 100)}%` }}>
+      <div className="pointer-events-none absolute top-0 rounded-lg bg-surface-2 px-3 py-1.5 text-[12px] text-ink-2" style={{ left: `${Math.min(80, ((50 + active * bw) / W) * 100)}%` }}>
         <span className="text-mute">Dec {active + 1 > 30 ? 30 : active + 1} · </span>
         <b className="text-white">{values[active]} receipts</b>
       </div>
