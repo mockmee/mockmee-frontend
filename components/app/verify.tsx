@@ -5,6 +5,8 @@ import { Check, CircleAlert, FileText, Hash, Link2, ShieldCheck, ShieldX, Upload
 import { api, ApiError, type VerifyOutcome } from "@/lib/app/api";
 import { dayShort, mult } from "@/lib/app/format";
 import { receiptHref } from "@/lib/app/story";
+import { verifyProof } from "@/lib/app/proof";
+import type { SignedRecord } from "@/lib/app/types";
 import { cn } from "@/lib/utils";
 import { Btn, Card, Chip, Field, PageTitle, Segmented } from "./ui";
 
@@ -23,13 +25,20 @@ export function Verify({ initialId }: { initialId?: string }) {
     setOut(null);
     try {
       if (kind === "file" && input instanceof File) {
-        let data: { receipts?: unknown[] };
+        if (input.size > 2097152) return setOut({ outcome: "bad", message: "Choose a file smaller than 2 MB." });
+        let data: SignedRecord & { receipts?: unknown[] };
         try {
           data = JSON.parse(await input.text());
         } catch {
           return setOut({ outcome: "bad", message: "We could not read that file. Use a .json receipt exported from mockme." });
         }
-        const receipt = data.receipts?.[0];
+        if (data?.body || data?.signature) {
+          if (!await verifyProof(data)) return setOut({ outcome: "bad", message: "The file does not match the mockme testnet signature." });
+          return setOut({ outcome: "signed", hash: data.sha256, text: String(data.body.text),
+            label: data.body.kind === "mockmee.post.v1" ? "Post record" : "Receipt #" + data.body.seq });
+        }
+        if (data?.receipts?.length !== 1) return setOut({ outcome: "bad", message: "Choose a single receipt or signed proof." });
+        const receipt = data.receipts[0];
         if (!receipt) return setOut({ outcome: "bad", message: "We could not read that file. Use a .json receipt exported from mockme." });
         return setOut(await api.verify({ kind: "file", receipt }));
       }
@@ -92,12 +101,14 @@ export function Verify({ initialId }: { initialId?: string }) {
           <input ref={fileRef} type="file" accept=".json,application/json" className="sr-only" aria-label="Receipt file" onChange={(e) => e.target.files?.[0] && void check("file", e.target.files[0])} />
         </div>
         <p className="mt-4 text-[13px] text-dim">
-          Prefer your own tools?{" "}
-          <a href="https://github.com" target="_blank" rel="noreferrer" className="text-ink-2 underline decoration-white/30 underline-offset-4 hover:text-white">
-            Run our open verifier
-          </a>
-          .
+          Signed files are verified in this browser. Receipt IDs and legacy exports are checked against the ledger.
         </p>
+        <details className="mt-4 text-[13px] text-mute">
+          <summary className="cursor-pointer text-teal">Verify without the mockme API</summary>
+          <p className="mt-3">Save the signed proof from a paid receipt and <a href="/verify-zcash.mjs" download className="text-teal underline">download the verifier</a>. With Node.js 22 or newer, run this command using your file name.</p>
+          <code className="my-3 block break-all rounded-lg bg-black/30 p-3 text-ink">node verify-zcash.mjs receipt.json</code>
+          <p>The signature is checked locally. Only the derived address goes to testnet.zec.rocks. Set LIGHTWALLETD to another trusted testnet server to cross-check. Unscored posts have no public output.</p>
+        </details>
       </Card>
 
       {busy && <p className="mt-8 text-center text-[14px] text-mute">Checking the ledger…</p>}
@@ -107,6 +118,12 @@ export function Verify({ initialId }: { initialId?: string }) {
 }
 
 function Result({ out }: { out: VerifyOutcome }) {
+  if (out.outcome === "signed") return <Card className="mt-6 p-6">
+    <h2 className="flex items-center gap-2 font-semibold text-up"><ShieldCheck size={20} />{out.label} · Signature valid</h2>
+    <p className="mt-3 whitespace-pre-wrap break-words">{out.text}</p>
+    <p className="mt-3 break-all font-mono text-xs text-mute">SHA-256 · {out.hash}</p>
+    <p className="mt-3 text-sm text-mute">Verified locally with the mockme testnet key. This checks file integrity only. Use a receipt ID to check the ledger.</p>
+  </Card>;
   if (out.outcome === "bad")
     return (
       <Card className="mt-6 flex gap-3 p-5">
@@ -147,6 +164,7 @@ function Result({ out }: { out: VerifyOutcome }) {
           </p>
         </div>
       </div>
+      {out.outcome === "ok" && out.pending && <p className="mt-4 text-sm text-warn">No confirmed Zcash memo for this entry.</p>}
       <ul className="mt-6 divide-y divide-white/[0.05] text-[14px]">
         {out.checks.map((c) => (
           <Check1 key={c.label} ok={c.ok} label={c.label} value={c.value} />

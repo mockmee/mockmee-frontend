@@ -4,7 +4,11 @@ import { AnimatePresence, m } from "motion/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, CircleAlert, CircleCheck, Eye, ImageIcon, Info, Link2, Lock, Type, Upload } from "lucide-react";
+import { MarketLookup } from "./market-lookup";
 import { AsciiReceipt } from "./ascii-receipt";
+import { postMarkets } from "@/lib/app/markets";
+import { lookup, PostText, price, TokenMention } from "./token-mention";
+import { saveProof } from "@/lib/app/proof";
 import { api, ApiError } from "@/lib/app/api";
 import { parseLink, type Mode } from "@/lib/app/check";
 import { dayLong, dayTime, usd } from "@/lib/app/format";
@@ -31,6 +35,7 @@ export function NewCheck() {
   const memoAddress = useApp((s) => s.settings.memoAddress);
   const showUsd = useApp((s) => s.settings.showUsd);
   const [mode, setMode] = useState<Mode>("link");
+  const [showPrices, setShowPrices] = useState(false);
   const [link, setLink] = useState("");
   const [text, setText] = useState("");
   const [shot, setShot] = useState<{ name: string; size: string } | null>(null);
@@ -49,7 +54,8 @@ export function NewCheck() {
   const runId = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const linkOk = parseLink(link) != null;
+  const postLink = parseLink(link);
+  const linkOk = postLink != null;
   const linkBad = touched && link.trim().length > 0 && !linkOk;
 
   async function run(m: Mode, input: string) {
@@ -95,7 +101,7 @@ export function NewCheck() {
       }
       return;
     }
-    const t = setTimeout(() => void run("link", link), 450);
+    const t = setTimeout(() => void run("link", postLink.url), 450);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [link, mode]);
@@ -107,6 +113,16 @@ export function NewCheck() {
     setResult(null);
     setParsed(null);
     setEdit(null);
+    setReadError(null);
+  }
+
+  function changeLink(value: string) {
+    runId.current++;
+    setLink(value);
+    setPhase("idle");
+    setResult(null);
+    setParsed(null);
+    setReadError(null);
   }
 
   const [publish, setPublish] = useState(false);
@@ -140,30 +156,41 @@ export function NewCheck() {
     }
   }
 
-  if (phase === "down") return <ServiceUnavailable onRetry={() => void run(mode, mode === "link" ? link : text)} />;
+  if (phase === "down") return <ServiceUnavailable onRetry={() => void run(mode, mode === "link" ? (postLink?.url ?? link) : text)} />;
 
   const found = result?.status === "found" || result?.status === "ambiguous";
+  const postRead = phase === "result" && (found || result?.status === "none");
+  const unreadable = phase === "result" && result?.status === "unreadable";
   const canPay = result?.status === "found" && parsed;
+  const unscored = result?.status === "none" ? result : undefined;
 
   return (
     <div>
-      <PageTitle title="New check" sub="Paste one X post that calls ZEC or a meme coin paired with ZEC. We read it, you confirm, then you pay." />
+      <PageTitle title="New check" sub="Check a token’s current price or review a ZEC price prediction from X." />
       <div className={`mt-8 grid items-start gap-6 grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]`}>
         <Card className="min-w-0 p-6 sm:p-7">
           {/* step 1 */}
-          <StepHead n={1} title="Paste the post" done={phase === "result" && found} />
-          <Segmented
-            className="mt-5"
-            label="How to add the post"
-            value={mode}
-            onChange={switchMode}
+          {showPrices ? <h2 className="font-display text-[20px] font-bold text-white">Check a price</h2> : <StepHead n={1} title="Paste the post" done={postRead} />}
+          <Segmented<Mode | "price">
+            className="mt-5 max-w-full [&_button]:px-2 sm:[&_button]:px-4 max-sm:[&_svg]:hidden"
+            label="How to check"
+            value={showPrices ? "price" : mode}
+            onChange={(next) => {
+              setShowPrices(next === "price");
+              if (next !== "price" && next !== mode) switchMode(next);
+            }}
             options={[
               { value: "link", label: "Link", icon: <Link2 size={14} /> },
               { value: "text", label: "Text", icon: <Type size={14} /> },
               { value: "shot", label: "Screenshot", icon: <ImageIcon size={14} /> },
+              { value: "price", label: "Price" },
             ]}
           />
 
+          {showPrices ? (
+            <MarketLookup key={unscored?.text ?? parsed?.text} text={unscored?.text ?? parsed?.text}
+              symbols={unscored?.details?.symbols} contracts={unscored?.details?.contracts} />
+          ) : <>
           {mode === "link" && (
             <div className="mt-5">
               <Field
@@ -171,10 +198,10 @@ export function NewCheck() {
                 placeholder="Paste a link to one X post"
                 icon={<Link2 size={16} />}
                 value={link}
-                onChange={(e) => setLink(e.target.value)}
+                onChange={(e) => changeLink(e.target.value)}
                 onBlur={() => setTouched(true)}
-                status={linkBad ? "error" : phase === "result" && result?.status === "unreadable" ? "error" : linkOk && phase === "result" ? "ok" : "idle"}
-                message={linkBad ? "This is not a link to one post" : phase === "result" && result?.status === "unreadable" ? "We could not open this post" : linkOk && phase === "result" && result?.status !== "unreadable" ? "Post found" : undefined}
+                status={linkBad || unreadable || result?.status === "invalid" ? "error" : postRead ? "ok" : "idle"}
+                message={linkBad ? "Paste a link to one X post" : unreadable ? "We could not open this post" : postRead ? "Post loaded" : undefined}
               />
               {result?.status === "unreadable" ? (
                 <div className="mt-4 rounded-2xl bg-[#2e1313]/60 p-4">
@@ -272,8 +299,7 @@ export function NewCheck() {
                   {result.status === "unreadable" && <Notice title="We could not open this post" body="The post may be deleted or private. Use the text or a screenshot instead." />}
                   {result.status === "none" && (
                     <NoCall
-                      caller={result.caller}
-                      text={result.text}
+                      result={result}
                       onAnother={() => {
                         setLink("");
                         setText("");
@@ -326,29 +352,29 @@ export function NewCheck() {
               </p>
             </m.div>
           )}
+          </>}
         </Card>
 
-        {(
-          <aside aria-label="Receipt preview" className="min-w-0 lg:sticky lg:top-8">
+        <aside aria-label="Receipt preview" className="min-w-0 lg:sticky lg:top-8">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-[14px] font-semibold text-white">On your receipt</h2>
               <Chip icon={<span className="size-1.5 rounded-full bg-dim" />}>Live preview</Chip>
             </div>
             {parsed && found ? (
-              <CallPreview parsed={parsed} verified={!!(result && "xVerified" in result && result.xVerified)} />
+              <>
+                <CallPreview parsed={parsed} verified={!!(result && "xVerified" in result && result.xVerified)} />
+                {showUsd && <p className="mt-3 text-[12px] text-dim">Peak, low and result are calculated after payment.</p>}
+              </>
+            ) : unscored ? (
+              <DraftPreview result={unscored} onPrices={() => setShowPrices(true)} />
             ) : (
-              <div className="flex min-h-[420px] flex-col items-center justify-center rounded-[26px] border border-dashed border-white/10 bg-surface px-6 text-center">
+              <div className="flex min-h-[360px] flex-col items-center justify-center rounded-[26px] border border-dashed border-white/10 bg-surface px-6 text-center">
                 <AsciiReceipt active={phase === "reading"} />
-                <p className="mt-6 text-[14px] font-semibold text-white">{phase === "reading" ? "Reading the post" : phase === "idle" ? "No receipt yet" : "Nothing to put on a receipt"}</p>
-                <p className="mt-1.5 max-w-[260px] text-[13px] leading-relaxed text-dim">
-                  {phase === "reading" ? "Your receipt will appear here in a moment." : phase === "idle" ? "Your receipt shows up here once the post is read." : "We could not find a call in this post."}
-                </p>
+                <p className="mt-5 text-[14px] font-semibold text-white">{phase === "reading" ? "Reading the post" : "Your receipt preview"}</p>
+                <p className="mt-1.5 max-w-[260px] text-[13px] text-mute">Add a post to see the caller, target and deadline here.</p>
               </div>
             )}
-            <p className="mt-4 text-[12px] leading-relaxed text-dim">This is what we read. Peak, low and the result are worked out after you pay.</p>
-            {showUsd && parsed && found && <p className="mt-1 text-[12px] text-dim">Call price {parsed.coin.unit === "usd" ? usd(parsed.callPrice) : `${parsed.callPrice} ZEC`}</p>}
-          </aside>
-        )}
+        </aside>
       </div>
     </div>
   );
@@ -376,7 +402,7 @@ function Reading() {
       </div>
       <p className="mt-4 flex items-center gap-2 text-[12px] text-dim">
         <Eye size={13} />
-        Asking the AI, paid in ZEC through Overpay. Only the post text is sent.
+        Looking for tickers, contract addresses and a price target.
       </p>
     </m.div>
   );
@@ -394,16 +420,19 @@ function Notice({ title, body }: { title: string; body: string }) {
   );
 }
 
-function NoCall({ caller, text, onAnother }: { caller: string; text: string; onAnother: () => void }) {
+function NoCall({ result, onAnother }: { result: Extract<ParseResult, { status: "none" }>; onAnother: () => void }) {
+  const { caller, text, details } = result;
   return (
     <div>
-      <h3 className="text-[18px] font-semibold text-white">No call found</h3>
-      <p className="mt-1 text-[14px] text-mute">This post doesn’t name a token we can price. We look for a ticker or contract address.</p>
+      <h3 className="text-[18px] font-semibold text-white">Post detected</h3>
+      <p className="mt-1 text-[14px] text-mute">{details?.message ?? "No measurable price target was found."}</p>
       <div className="mt-4 rounded-2xl bg-surface-2 px-4 py-3 text-[13px]">
         <p className="mb-1.5 text-dim">@{caller}</p>
-        <p className="min-w-0 whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink-2">{text}</p>
+        <p className="min-w-0 whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink-2"><PostText text={text} /></p>
       </div>
+      <MentionPrices result={result} />
       <div className="mt-5 flex flex-wrap gap-3">
+        {result.record && <Btn onClick={() => saveProof(result.record!)}>Download signed post</Btn>}
         <Btn variant="secondary" onClick={onAnother}>
           Check another post
         </Btn>
@@ -457,7 +486,7 @@ function Found({ parsed, change, edit, setEdit }: { parsed: Parsed; change: (p: 
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="rounded-2xl bg-surface-2 px-4 py-3.5">
           <p className="text-[12px] text-mute">Coin</p>
-          <p className="mt-1.5 text-[15px] font-semibold text-white">{meme ? `${parsed.coin.symbol} · meme coin` : `${parsed.coin.symbol} · ${parsed.coin.name}`}</p>
+          <p className="mt-1.5 text-[15px] font-semibold text-white"><TokenMention label={"$" + parsed.coin.symbol} contract={parsed.coin.contract} /> · {parsed.coin.name}</p>
         </div>
         <Cell label="Direction" editing={edit === "direction"} onEdit={() => setEdit(edit === "direction" ? null : "direction")} editor={
           <Pick
@@ -563,6 +592,76 @@ function Pick({ value, options, onChange }: { value: string; options: { value: s
   );
 }
 
+function MentionPrices({ result }: { result: Extract<ParseResult, { status: "none" }> }) {
+  const found = postMarkets(result.text);
+  const queries = [...new Set([...(result.details?.symbols ?? found.symbols).slice(0, 4), ...(result.details?.contracts ?? found.contracts).slice(0, 2)])];
+  if (!queries.length) return null;
+  return <div className="mt-5">
+    <p className="text-[13px] text-mute">Current prices · USD</p>
+    <div className="mt-1 divide-y divide-white/10">{queries.map((query) => <MentionPrice key={query} query={query} />)}</div>
+  </div>;
+}
+
+function MentionPrice({ query }: { query: string }) {
+  const { data, error, reload } = useApi(query, () => lookup(query));
+  const contract = query.length >= 32;
+  const matches = data?.prices.filter(item => contract || item.symbol.toUpperCase() === query) ?? [];
+  const hit = query === "ZEC" ? matches.find(item => item.url.endsWith("/coins/zcash")) : matches[0];
+  return <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-[14px]">
+    {contract ? <span className="font-mono text-xs">CA · {query.slice(0, 5)}…{query.slice(-5)}</span> : <TokenMention label={"$" + query} />}
+    {hit ? <a href={hit.url} target="_blank" rel="noreferrer" className="text-right hover:text-teal">
+      <strong className="tabular-nums">{price.format(hit.usd)} ↗</strong>
+      <span className="block text-xs text-mute">{hit.source}{hit.pair && " · " + hit.pair}{matches.length > 1 && query !== "ZEC" && " · multiple matches"}</span>
+    </a> : error || data?.unavailable.length ? <button onClick={reload} className="text-teal">Retry price</button> :
+      <span className="text-xs text-mute">{data ? "No exact market match" : "Checking…"}</span>}
+  </div>;
+}
+
+function DraftPreview({ result, onPrices }: { result: Extract<ParseResult, { status: "none" }>; onPrices: () => void }) {
+  const detected = postMarkets(result.text);
+  const record = result.record;
+  const history = record?.body.zec_usd;
+  const symbols = result.details?.symbols ?? detected.symbols;
+  const contracts = result.details?.contracts ?? detected.contracts;
+  return (
+    <Card className="p-6">
+      <div className="flex items-center gap-3">
+        <CallerAvatar name={result.caller} size={40} />
+        <span className="truncate text-[15px] font-semibold text-white">@{result.caller}</span>
+        <Chip className="ml-auto">{record ? "Signed post" : "Draft"}</Chip>
+      </div>
+      <dl className="mt-5 divide-y divide-white/5 text-[13px]">
+        <div className="flex items-start justify-between gap-4 py-3">
+          <dt className="text-mute">Coins</dt>
+          <dd className="flex flex-wrap justify-end gap-3">
+            {symbols.length ? symbols.map((symbol, i) => <TokenMention key={symbol} label={"$" + symbol} eager={i < 4} />) : "Unspecified"}
+          </dd>
+        </div>
+        {contracts.map((address) => (
+          <div key={address} className="py-3">
+            <dt className="text-mute">Contract in post</dt>
+            <dd className="mt-1 break-all font-mono text-[12px] text-ink-2">{address}</dd>
+          </div>
+        ))}
+        {record && <>
+          <div className="flex justify-between gap-4 py-3">
+            <dt className="text-mute">Source</dt>
+            <dd>{record.body.post_url ? <a className="text-teal" href={record.body.post_url} target="_blank" rel="noreferrer">X post ↗</a> : "User-provided text"}</dd>
+          </div>
+          <div className="flex justify-between gap-4 py-3"><dt className="text-mute">Posted</dt><dd>{dayTime(record.body.posted_at)}</dd></div>
+          {history && <div className="space-y-2 py-3">
+            <dt className="text-mute">ZEC/USD · CoinGecko</dt>
+            {[history.first, history.last].map(p => <dd key={p.at} className="flex justify-between gap-2"><span>{dayTime(p.at)}</span><strong>{price.format(Number(p.usd))}</strong></dd>)}
+          </div>}
+          <div className="py-3"><dt className="text-mute">SHA-256</dt><dd className="mt-1 break-all font-mono text-xs">{record.sha256}</dd></div>
+        </>}
+      </dl>
+      <p className="mt-3 text-[13px] text-mute">{record ? "This signed record preserves the post and its source. Live prices are separate. No score, payment or ledger entry." : "A scored receipt needs a measurable ZEC prediction."}</p>
+      <Btn size="sm" variant="secondary" className="mt-4" onClick={onPrices}>Check token prices</Btn>
+    </Card>
+  );
+}
+
 function CallPreview({ parsed, verified }: { parsed: Parsed; verified: boolean }) {
   const meme = parsed.coin.kind === "meme";
   return (
@@ -574,7 +673,7 @@ function CallPreview({ parsed, verified }: { parsed: Parsed; verified: boolean }
           <p className="text-[12px] text-mute">{verified ? "Verified on X · " : ""}{dayTime(parsed.postedAt)} UTC</p>
         </div>
       </div>
-      <p className="mt-5 text-[15px] leading-relaxed text-ink">“{parsed.text}”</p>
+      <p className="mt-5 text-[15px] leading-relaxed text-ink">“<PostText text={parsed.text} />”</p>
       <dl className="mt-5 divide-y divide-white/[0.05] text-[13px]">
         {[
           ["Coin", `${parsed.coin.symbol} · ${parsed.coin.pair}`],

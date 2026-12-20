@@ -20,7 +20,7 @@ export function Ledger({ entry }: { entry?: number }) {
     if (entry && headSeq && entry <= headSeq) setPage(Math.floor((headSeq - entry) / PAGE));
   }, [entry, headSeq]);
   const pages = Math.ceil(headSeq / PAGE);
-  const list = useApi(headSeq ? `ledger:${headSeq}:${page}` : null, () => api.ledger(headSeq - page * PAGE + 1, PAGE));
+  const list = useApi(headSeq ? `ledger:${headSeq}:${page}` : null, () => api.ledger(headSeq - page * PAGE, PAGE));
   const rows = list.data ?? [];
   const key = head.data?.viewingKey ?? "";
 
@@ -52,7 +52,7 @@ export function Ledger({ entry }: { entry?: number }) {
         }
       />
 
-      <div className="mt-7 flex items-center gap-3 rounded-2xl bg-surface px-5 py-3">
+      {key ? <div className="mt-7 flex items-center gap-3 rounded-2xl bg-surface px-5 py-3">
         <Eye size={16} className="shrink-0 text-mute" />
         <span className="hidden text-[13px] text-mute sm:inline">Public viewing key</span>
         <code className="min-w-0 flex-1 truncate font-mono text-[13px] text-ink">{key ? middle(key, 22, 10) : "…"}</code>
@@ -68,7 +68,7 @@ export function Ledger({ entry }: { entry?: number }) {
         >
           <Copy size={15} />
         </IconBtn>
-      </div>
+      </div> : <p className="mt-5 text-sm text-mute">The wallet checks shielded memos. You can check public outputs independently with the <a download href="/verify-zcash.mjs" className="text-teal underline">Node.js verifier</a>.</p>}
 
       <Card className="mt-5 p-2">
         <div className="hidden grid-cols-[0.7fr_1.2fr_1.2fr_1.3fr_auto] gap-4 px-5 py-3.5 text-[12px] text-dim md:grid">
@@ -81,7 +81,8 @@ export function Ledger({ entry }: { entry?: number }) {
         <ul>
           {rows.map((e) => (
             <li key={e.id} className={cn("grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 rounded-2xl px-5 py-4 md:grid-cols-[0.7fr_1.2fr_1.2fr_1.3fr_auto]", entry === e.id && "bg-white/[0.06]")}>
-              <span className="font-mono text-[13px] font-semibold text-white">#{e.id}</span>
+              <span className="font-mono text-[13px] font-semibold text-white">#{e.id}
+                {e.tx && e.block > 0 && <span className="block text-xs text-up">Block {e.block}</span>}</span>
               <span className="hidden font-mono text-[13px] text-ink-2 md:block">{hashShort(e.hash)}</span>
               <span className="hidden font-mono text-[13px] text-mute md:block">{hashShort(e.prevHash)}</span>
               <span className="hidden text-[13px] text-mute md:block">{dayTime(e.writtenAt)}</span>
@@ -91,6 +92,18 @@ export function Ledger({ entry }: { entry?: number }) {
               <span className="col-span-2 font-mono text-[11px] text-dim md:hidden">
                 {hashShort(e.hash)} · {dayTime(e.writtenAt)}
               </span>
+              {e.tx && <details className="col-span-full min-w-0 text-xs text-mute"><summary className="cursor-pointer py-2">
+                {e.publicTx ? <span className="text-up">Public output · Block {e.publicBlock}</span> : e.publicAddress ? "Awaiting public output" : "Transaction and memo"}
+              </summary>
+                {e.publicTx && <>
+                  <p className="break-all font-mono">Public TX · {e.publicTx}</p>
+                  <p className="mt-1 break-all font-mono">Address · {e.publicAddress}</p>
+                  <p className="mt-3">Run with Node.js 22 or newer to match this hash and transaction on testnet.</p>
+                  <code className="my-2 block select-all break-all rounded-lg bg-black/30 p-3 text-ink">node verify-zcash.mjs {e.id} {e.hash} {e.publicTx}</code>
+                </>}
+                <p className="mt-3">Shielded memo</p>
+                <p className="mt-2 break-all font-mono">TX · {e.tx}</p><p className="mt-1 break-all font-mono">mockmee:v1:{e.id}:{e.hash}</p>
+              </details>}
             </li>
           ))}
         </ul>
